@@ -71,6 +71,7 @@ fn test_token_description() {
     assert_eq!(Token::Is.description(), "'is'");       // Arithmetic evaluation
     assert_eq!(Token::Mod.description(), "'mod'");     // Modulo operator
     assert_eq!(Token::Eof.description(), "end of file");
+    assert_eq!(Token::NotProvable.description(), "'\\+'"); // Negation as failure operator
 }
 
 #[test]
@@ -86,12 +87,14 @@ fn test_can_start_expression() {
     // - Left parenthesis: starts a grouped expression
     // - Left bracket: starts a list
     // - Cut: special operator that can appear as a goal
+    // - NotProvable: negation as failure
     assert!(Token::Atom("test".to_string()).can_start_expression());
     assert!(Token::Variable("X".to_string()).can_start_expression());
     assert!(Token::Number(42).can_start_expression());
     assert!(Token::LeftParen.can_start_expression());
     assert!(Token::LeftBracket.can_start_expression());
     assert!(Token::Cut.can_start_expression());
+    assert!(Token::NotProvable.can_start_expression());
     
     // These tokens CANNOT start expressions:
     // They're either operators that need operands, closing delimiters,
@@ -203,17 +206,18 @@ fn test_operators() {
     // Tests tokenization of Prolog's multi-character operators.
     // Many Prolog operators are multiple characters that must be recognized as a unit.
     
-    let mut tokenizer = Tokenizer::new(":- =:= =\\= >= =< \\= is mod");
+    let mut tokenizer = Tokenizer::new(":- =:= =\\= >= =< \\= is mod \\+");
     let tokens = tokenizer.tokenize().unwrap();
     
-    assert_eq!(tokens[0], Token::Rule);      // :- (rule definition)
-    assert_eq!(tokens[1], Token::ArithEq);   // =:= (arithmetic equality)
-    assert_eq!(tokens[2], Token::ArithNeq);  // =\= (arithmetic inequality)
-    assert_eq!(tokens[3], Token::GreaterEq); // >= (greater or equal)
-    assert_eq!(tokens[4], Token::LessEq);    // =< (less or equal, Prolog style)
-    assert_eq!(tokens[5], Token::NotUnify);  // \= (not unifiable)
-    assert_eq!(tokens[6], Token::Is);        // 'is' keyword for arithmetic
-    assert_eq!(tokens[7], Token::Mod);       // 'mod' keyword for modulo
+    assert_eq!(tokens[0], Token::Rule);        // :- (rule definition)
+    assert_eq!(tokens[1], Token::ArithEq);     // =:= (arithmetic equality)
+    assert_eq!(tokens[2], Token::ArithNeq);    // =\= (arithmetic inequality)
+    assert_eq!(tokens[3], Token::GreaterEq);   // >= (greater or equal)
+    assert_eq!(tokens[4], Token::LessEq);      // =< (less or equal, Prolog style)
+    assert_eq!(tokens[5], Token::NotUnify);    // \= (not unifiable)
+    assert_eq!(tokens[6], Token::Is);          // 'is' keyword for arithmetic
+    assert_eq!(tokens[7], Token::Mod);         // 'mod' keyword for modulo
+    assert_eq!(tokens[8], Token::NotProvable); // \+ (negation as failure)
 }
 
 #[test]
@@ -798,4 +802,50 @@ test([1, 2|Tail]).
     assert!(tokens.contains(&Token::Number(-5)));        // Negative number
     assert!(tokens.contains(&Token::Pipe));              // | in list
     assert!(tokens.contains(&Token::Eof));
+}
+
+#[test]
+fn test_not_provable_adjacent_tokens() {
+    // \+ must lex correctly with and without surrounding whitespace
+    let mut tokenizer = Tokenizer::new("\\+foo \\+(bar) \\+ \\+ baz");
+    let tokens = tokenizer.tokenize().unwrap();
+
+    assert_eq!(tokens[0], Token::NotProvable);
+    assert_eq!(tokens[1], Token::Atom("foo".to_string()));
+    assert_eq!(tokens[2], Token::NotProvable);
+    assert_eq!(tokens[3], Token::LeftParen);
+    assert_eq!(tokens[4], Token::Atom("bar".to_string()));
+    assert_eq!(tokens[5], Token::RightParen);
+    assert_eq!(tokens[6], Token::NotProvable);
+    assert_eq!(tokens[7], Token::NotProvable);
+    assert_eq!(tokens[8], Token::Atom("baz".to_string()));
+}
+
+#[test]
+fn test_backslash_operators_do_not_interfere() {
+    // \= and \+ share the leading backslash; make sure both still work together
+    let mut tokenizer = Tokenizer::new("\\+ X \\= Y");
+    let tokens = tokenizer.tokenize().unwrap();
+
+    assert_eq!(tokens[0], Token::NotProvable);
+    assert_eq!(tokens[1], Token::Variable("X".to_string()));
+    assert_eq!(tokens[2], Token::NotUnify);
+    assert_eq!(tokens[3], Token::Variable("Y".to_string()));
+}
+
+#[test]
+fn test_lone_backslash_error_lists_both_expected() {
+    // A bare '\' is still an error, and the message should mention both operators
+    let mut tokenizer = Tokenizer::new("\\ foo");
+    let result = tokenizer.tokenize();
+
+    assert!(result.is_err());
+    if let Err(ParseError::UnexpectedToken { token, expected, .. }) = result {
+        assert_eq!(token, "\\");
+        let expected = expected.unwrap();
+        assert!(expected.contains(&"\\=".to_string()));
+        assert!(expected.contains(&"\\+".to_string()));
+    } else {
+        panic!("Expected UnexpectedToken error");
+    }
 }

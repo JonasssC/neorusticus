@@ -75,6 +75,8 @@ pub enum Token {
     Unify,
     /// Non-unification '\\='
     NotUnify,
+    /// Negation as failure '\\+'
+    NotProvable,
     /// Arithmetic evaluation 'is'
     Is,
     /// Modulo 'mod'
@@ -117,6 +119,7 @@ impl Token {
             Token::ArithNeq => "'=\\='",
             Token::Unify => "'='",
             Token::NotUnify => "'\\='",
+            Token::NotProvable => "'\\+'",
             Token::Is => "'is'",
             Token::Mod => "'mod'",
             Token::Eof => "end of file",
@@ -132,7 +135,8 @@ impl Token {
     pub fn can_start_expression(&self) -> bool {
         matches!(self, 
             Token::Atom(_) | Token::Variable(_) | Token::Number(_) | 
-            Token::LeftParen | Token::LeftBracket | Token::Cut
+            Token::LeftParen | Token::LeftBracket | Token::Cut |
+            Token::NotProvable
         )
     }
 }
@@ -368,19 +372,26 @@ impl Tokenizer {
                 
                 // === Operators starting with '\' ===
                 '\\' => {
-                    // '\=' is not-unifiable operator
+                    // '\=' is not-unifiable operator, '\+' is negation as failure
                     let pos = self.current_position();
                     self.advance();
-                    if self.current_char() == '=' {
-                        tokens.push(Token::NotUnify);
-                        self.advance();
-                    } else {
-                        // '\' by itself is invalid
-                        return Err(ParseError::UnexpectedToken {
-                            token: "\\".to_string(),
-                            position: pos,
-                            expected: Some(vec!["\\=".to_string()]),
-                        });
+                    match self.current_char() {
+                        '=' => {
+                            tokens.push(Token::NotUnify);
+                            self.advance();
+                        }
+                        '+' => {
+                            tokens.push(Token::NotProvable);
+                            self.advance();
+                        }
+                        _ => {
+                            // '\' by itself is invalid
+                            return Err(ParseError::UnexpectedToken {
+                                token: "\\".to_string(),
+                                position: pos,
+                                expected: Some(vec!["\\=".to_string(), "\\+".to_string()]),
+                            });
+                        }
                     }
                 }
                 

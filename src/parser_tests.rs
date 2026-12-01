@@ -1156,3 +1156,35 @@ fn test_anonymous_variable_counter_increments() {
         assert_eq!(args2[0], Term::Variable("_G2".to_string()));
     }
 }
+
+#[test]
+fn test_negation_simple() {
+    // \+ foo  ->  \+(foo)
+    let term = parse_term_string("\\+ foo").unwrap();
+    assert_eq!(
+        term,
+        Term::Compound("\\+".to_string(), vec![Term::Atom("foo".to_string())])
+    );
+}
+
+#[test]
+fn test_negation_binds_looser_than_unification() {
+    // \+ X = Y  must be  \+(X = Y), not (\+ X) = Y
+    let term = parse_term_string("\\+ X = Y").unwrap();
+    let inner = Term::Compound(
+        "=".to_string(),
+        vec![Term::Variable("X".to_string()), Term::Variable("Y".to_string())],
+    );
+    assert_eq!(term, Term::Compound("\\+".to_string(), vec![inner]));
+}
+
+#[test]
+fn test_negation_in_rule_body() {
+    // a :- b, \+ c, d.  ->  body of 3 goals, with \+(c) in the middle
+    let clause = parse_clause_string("a :- b, \\+ c, d.").unwrap();
+    assert_eq!(clause.body.len(), 3);
+    assert_eq!(
+        clause.body[1],
+        Term::Compound("\\+".to_string(), vec![Term::Atom("c".to_string())])
+    );
+}

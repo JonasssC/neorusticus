@@ -152,7 +152,22 @@ impl Parser {
     /// 
     /// Each level calls the next higher precedence level to get its operands.
     pub fn parse_expression(&mut self) -> ParseResult<Term> {
-        self.parse_unification()
+        self.parse_negation()
+    }
+
+    /// Parse negation as failure (\+)
+    ///
+    /// Binds looser than =, is and comparisons, so
+    /// `\+ X = Y` parses as `\+(X = Y)`.
+    /// `fy` means the argument may itself be a \+ term: `\+ \+ foo`.
+    pub fn parse_negation(&mut self) -> ParseResult<Term> {
+        if self.check(&Token::NotProvable) {
+            self.advance();
+            let operand = self.parse_negation()?; // Recursion gives fy behaviour
+            Ok(Term::Compound("\\+".to_string(), vec![operand]))
+        } else {
+            self.parse_unification()
+        }
     }
     
     /// Parse unification operators (=, \=, is) - lowest precedence
