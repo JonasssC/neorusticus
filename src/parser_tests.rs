@@ -161,14 +161,14 @@ fn test_parse_arithmetic() {
     // Tests operator precedence in arithmetic expressions
     // 
     // Prolog follows standard mathematical precedence:
-    // - Multiplication (*) binds tighter than addition (+)
-    // - So "2 + 3 * 4" should parse as "2 + (3 * 4)" = 14, not "(2 + 3) * 4" = 20
+    // - Power (**) bind tighter than Multiplication (*), which binds tighter than addition (+)
+    // - So "2 + 3 ** 2 * 4" should parse as "2 + ((3 ** 2) * 4)" = 14, not "(2 + 3) ** (2 * 4)" = 20
     // 
     // This test verifies the parser builds the correct AST structure
     // respecting operator precedence.
     
-    let term = parse_term_string("2 + 3 * 4").unwrap();
-    // Should parse as: 2 + (3 * 4) due to precedence
+    let term = parse_term_string("2 + 3 ** 2 * 4").unwrap();
+    // Should parse as: 2 + ((3 ** 2) * 4) due to precedence
     match term {
         Term::Compound(op, args) => {
             assert_eq!(op, "+");  // Top level is addition
@@ -178,8 +178,15 @@ fn test_parse_arithmetic() {
             match &args[1] {
                 Term::Compound(inner_op, inner_args) => {
                     assert_eq!(inner_op, "*");
-                    assert_eq!(inner_args[0], Term::Number(3));
                     assert_eq!(inner_args[1], Term::Number(4));
+                    match &inner_args[0] {
+                        Term::Compound(inner_inner_op, inner_inner_args) => {
+                            assert_eq!(inner_inner_op, "**");
+                            assert_eq!(inner_inner_args[0], Term::Number(3));
+                            assert_eq!(inner_inner_args[1], Term::Number(2));
+                        },
+                        _ => panic!("Expected power term"),
+                    }
                 }
                 _ => panic!("Expected multiplication term"),
             }

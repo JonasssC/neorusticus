@@ -65,6 +65,8 @@ pub enum Token {
     Multiply,
     /// Integer division '//'
     Divide,
+    /// Power '**'
+    Power,
     /// Greater than '>'
     Greater,
     /// Less than '<'
@@ -123,6 +125,7 @@ impl Token {
             Token::Plus => "'+'",
             Token::Minus => "'-'",
             Token::Multiply => "'*'",
+            Token::Power => "'**'",
             Token::Divide => "'//'",
             Token::Greater => "'>'",
             Token::Less => "'<'",
@@ -318,6 +321,11 @@ impl Tokenizer {
                         self.advance(); // '*'
                         self.advance(); // '-'
                         self.advance(); // '>'
+                    } else if self.peek_char(1) == '*' {
+                        // '**' power
+                        tokens.push(Token::Power);
+                        self.advance(); // '*'
+                        self.advance(); // '*'
                     } else {
                         tokens.push(Token::Multiply);
                         self.advance();

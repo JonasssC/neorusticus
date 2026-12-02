@@ -314,7 +314,7 @@ impl Parser {
     /// 
     /// Note: Prolog uses // for integer division (not /)
     pub fn parse_multiplicative(&mut self) -> ParseResult<Term> {
-        let mut left = self.parse_unary()?;
+        let mut left = self.parse_power()?;
         
         while matches!(self.current_token(), Token::Multiply | Token::Divide | Token::Mod) {
             let op = match self.current_token() {
@@ -324,10 +324,23 @@ impl Parser {
                 _ => unreachable!(),
             };
             self.advance();
-            let right = self.parse_unary()?;
+            let right = self.parse_power()?;
             left = Term::Compound(op, vec![left, right]);
         }
         
+        Ok(left)
+    }
+
+    pub fn parse_power(&mut self) -> ParseResult<Term> {
+        let mut left = self.parse_unary()?;
+
+        while matches!(self.current_token(), Token::Power) {
+            let op = "**".to_string();
+            self.advance();
+            let right = self.parse_unary()?;
+            left = Term::Compound(op, vec![left, right]);
+        }
+
         Ok(left)
     }
     
