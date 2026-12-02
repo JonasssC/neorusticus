@@ -60,16 +60,18 @@ fn test_token_description() {
     assert_eq!(Token::GreaterEq.description(), "'>='");
     assert_eq!(Token::LessEq.description(), "'=<'");   // Note: Prolog uses =< not <=
     
-    // Test equality and unification operator tokens
-    assert_eq!(Token::ArithEq.description(), "'=:='");   // Arithmetic equality
-    assert_eq!(Token::ArithNeq.description(), "'=\\='"); // Arithmetic inequality
-    assert_eq!(Token::Unify.description(), "'='");       // Unification
-    assert_eq!(Token::NotUnify.description(), "'\\='");  // Non-unification
+    // Test equality, unification and equivalency operator tokens
+    assert_eq!(Token::ArithEq.description(), "'=:='");      // Arithmetic equality
+    assert_eq!(Token::ArithNeq.description(), "'=\\='");    // Arithmetic inequality
+    assert_eq!(Token::Unify.description(), "'='");          // Unification
+    assert_eq!(Token::NotUnify.description(), "'\\='");     // Non-unification
+    assert_eq!(Token::Equivalent.description(), "'=='");    // Equivalency
+    assert_eq!(Token::NotEquivalent.description(), "'\\=='"); // Non-equivalency
     
     // Test special tokens
-    assert_eq!(Token::Rule.description(), "':-'");     // Rule definition operator
-    assert_eq!(Token::Is.description(), "'is'");       // Arithmetic evaluation
-    assert_eq!(Token::Mod.description(), "'mod'");     // Modulo operator
+    assert_eq!(Token::Rule.description(), "':-'");         // Rule definition operator
+    assert_eq!(Token::Is.description(), "'is'");           // Arithmetic evaluation
+    assert_eq!(Token::Mod.description(), "'mod'");         // Modulo operator
     assert_eq!(Token::Eof.description(), "end of file");
     assert_eq!(Token::NotProvable.description(), "'\\+'"); // Negation as failure operator
 }
@@ -118,6 +120,8 @@ fn test_can_start_expression() {
     assert!(!Token::ArithNeq.can_start_expression());
     assert!(!Token::Unify.can_start_expression());
     assert!(!Token::NotUnify.can_start_expression());
+    assert!(!Token::Equivalent.can_start_expression());
+    assert!(!Token::NotEquivalent.can_start_expression());
     assert!(!Token::Is.can_start_expression());
     assert!(!Token::Mod.can_start_expression());
     assert!(!Token::Eof.can_start_expression());
@@ -206,18 +210,20 @@ fn test_operators() {
     // Tests tokenization of Prolog's multi-character operators.
     // Many Prolog operators are multiple characters that must be recognized as a unit.
     
-    let mut tokenizer = Tokenizer::new(":- =:= =\\= >= =< \\= is mod \\+");
+    let mut tokenizer = Tokenizer::new(":- =:= =\\= >= =< \\= is mod \\+ == \\==");
     let tokens = tokenizer.tokenize().unwrap();
     
-    assert_eq!(tokens[0], Token::Rule);        // :- (rule definition)
-    assert_eq!(tokens[1], Token::ArithEq);     // =:= (arithmetic equality)
-    assert_eq!(tokens[2], Token::ArithNeq);    // =\= (arithmetic inequality)
-    assert_eq!(tokens[3], Token::GreaterEq);   // >= (greater or equal)
-    assert_eq!(tokens[4], Token::LessEq);      // =< (less or equal, Prolog style)
-    assert_eq!(tokens[5], Token::NotUnify);    // \= (not unifiable)
-    assert_eq!(tokens[6], Token::Is);          // 'is' keyword for arithmetic
-    assert_eq!(tokens[7], Token::Mod);         // 'mod' keyword for modulo
-    assert_eq!(tokens[8], Token::NotProvable); // \+ (negation as failure)
+    assert_eq!(tokens[0], Token::Rule);           // :- (rule definition)
+    assert_eq!(tokens[1], Token::ArithEq);        // =:= (arithmetic equality)
+    assert_eq!(tokens[2], Token::ArithNeq);       // =\= (arithmetic inequality)
+    assert_eq!(tokens[3], Token::GreaterEq);      // >= (greater or equal)
+    assert_eq!(tokens[4], Token::LessEq);         // =< (less or equal, Prolog style)
+    assert_eq!(tokens[5], Token::NotUnify);       // \= (not unifiable)
+    assert_eq!(tokens[6], Token::Is);             // 'is' keyword for arithmetic
+    assert_eq!(tokens[7], Token::Mod);            // 'mod' keyword for modulo
+    assert_eq!(tokens[8], Token::NotProvable);    // \+ (negation as failure)
+    assert_eq!(tokens[9], Token::Equivalent);     // == (equivalent)
+    assert_eq!(tokens[10], Token::NotEquivalent); // \== (not equivalent)
 }
 
 #[test]
@@ -446,11 +452,20 @@ fn test_numbers_at_boundaries() {
 fn test_zero_and_negative_zero() {
     // In integer arithmetic, -0 equals 0.
     // This test verifies both are handled correctly.
-    
+
+    // After an operand, '-' the subtraction operator: "0 - 0" is 0 - 0
     let mut tokenizer = Tokenizer::new("0 -0");
     let tokens = tokenizer.tokenize().unwrap();
     assert_eq!(tokens[0], Token::Number(0));
-    assert_eq!(tokens[1], Token::Number(0)); // -0 == 0 for integers
+    assert_eq!(tokens[1], Token::Minus);
+    assert_eq!(tokens[2], Token::Number(0));
+
+    // With no operand before it, "-0" is a negative literal.
+    let mut tokenizer = Tokenizer::new("X = -0");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::Variable("X".to_string()));
+    assert_eq!(tokens[1], Token::Unify);
+    assert_eq!(tokens[2], Token::Number(0));
 }
 
 #[test]
@@ -658,7 +673,8 @@ fn test_has_unclosed_delimiters() {
 #[test]
 fn test_minus_vs_negative_number() {
     // Critical test for disambiguating minus operator from negative numbers.
-    // The rule: if minus is immediately followed by a digit, it's a negative number.
+    // The rule: if minus is immediately followed by a digit AND the previous
+    // token cannot end an operand, it's a negative number literal.
     // Otherwise, it's the subtraction operator.
     
     // Minus followed by space -> operator
@@ -668,11 +684,43 @@ fn test_minus_vs_negative_number() {
     assert_eq!(tokens[1], Token::Minus);        // Operator
     assert_eq!(tokens[2], Token::Number(5));
     
-    // Minus followed by digit -> negative number
+    // Minus followed by an operand -> operator, even before a digit
     let mut tokenizer = Tokenizer::new("X -5");
     let tokens = tokenizer.tokenize().unwrap();
     assert_eq!(tokens[0], Token::Variable("X".to_string()));
-    assert_eq!(tokens[1], Token::Number(-5));   // Single negative number token
+    assert_eq!(tokens[1], Token::Minus);
+    assert_eq!(tokens[2], Token::Number(5));
+
+    // No withespace at all: N-1 is N minus 1
+    let mut tokenizer = Tokenizer::new("N-1");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::Variable("N".to_string()));
+    assert_eq!(tokens[1], Token::Minus);
+    assert_eq!(tokens[2], Token::Number(1));
+
+    // Minus after an operator -> negative number
+    let mut tokenizer = Tokenizer::new("X is -5");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::Variable("X".to_string()));
+    assert_eq!(tokens[1], Token::Is);
+    assert_eq!(tokens[2], Token::Number(-5));
+
+    // Minus after a comma or opening paren -> negative number
+    let mut tokenizer = Tokenizer::new("foo(-1, -5)");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::Atom("foo".to_string()));
+    assert_eq!(tokens[1], Token::LeftParen);
+    assert_eq!(tokens[2], Token::Number(-1));
+    assert_eq!(tokens[3], Token::Comma);
+    assert_eq!(tokens[4], Token::Number(-5));
+    assert_eq!(tokens[5], Token::RightParen);
+
+    // Binary minus followed by a negative literal
+    let mut tokenizer = Tokenizer::new("3 - -1");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::Number(3));
+    assert_eq!(tokens[1], Token::Minus);
+    assert_eq!(tokens[2], Token::Number(-1));
     
     // Minus at start followed by digit -> negative number
     let mut tokenizer = Tokenizer::new("-5");
@@ -848,4 +896,35 @@ fn test_lone_backslash_error_lists_both_expected() {
     } else {
         panic!("Expected UnexpectedToken error");
     }
+}
+
+#[test]
+fn test_control_operators() {
+    // ';' , '->' and '*->' used in if-then-else
+    let mut tokenizer = Tokenizer::new("( a -> b ; c )");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[0], Token::LeftParen);
+    assert_eq!(tokens[2], Token::Arrow);
+    assert_eq!(tokens[4], Token::Semicolon);
+
+    // No whitespace
+    let mut tokenizer = Tokenizer::new("a->b;c");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[1], Token::Arrow);
+    assert_eq!(tokens[3], Token::Semicolon);
+
+    // Soft-cut is one token, not '*' '-' '>'
+    let mut tokenizer = Tokenizer::new("a *-> b");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[1], Token::SoftArrow);
+
+    // '*' alone is still multiplication
+    let mut tokenizer = Tokenizer::new("2 * 3");
+    let tokens = tokenizer.tokenize().unwrap();
+    assert_eq!(tokens[1], Token::Multiply);
+
+    // Descriptions
+    assert_eq!(Token::Semicolon.description(), "';'");
+    assert_eq!(Token::Arrow.description(), "'->'");
+    assert_eq!(Token::SoftArrow.description(), "'*->'");
 }

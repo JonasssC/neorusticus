@@ -1188,3 +1188,494 @@ fn test_negation_in_rule_body() {
         Term::Compound("\\+".to_string(), vec![Term::Atom("c".to_string())])
     );
 }
+
+// ============================================================================
+// Control constructs: ',' ';' '->' '*->'  and equivalence operators
+// ============================================================================
+//
+// Term builders keep the expected trees readable. Compare these with
+// assert_eq! on whole terms instead of matching nested enums by hand.
+
+fn atom(s: &str) -> Term {
+    Term::Atom(s.to_string())
+}
+
+fn var(s: &str) -> Term {
+    Term::Variable(s.to_string())
+}
+
+fn num(n: i64) -> Term {
+    Term::Number(n)
+}
+
+fn cmp(functor: &str, args: Vec<Term>) -> Term {
+    Term::Compound(functor.to_string(), args)
+}
+
+// ---- if-then-else and friends ---------------------------------------------
+
+#[test]
+fn test_if_then_else() {
+    // ( a -> b ; c )  ==  ;( ->(a, b), c )
+    let term = parse_term_string("( a -> b ; c )").unwrap();
+    assert_eq!(
+        term,
+        cmp(";", vec![cmp("->", vec![atom("a"), atom("b")]), atom("c")])
+    );
+}
+
+#[test]
+fn test_if_then_without_else() {
+    let term = parse_term_string("( a -> b )").unwrap();
+    assert_eq!(term, cmp("->", vec![atom("a"), atom("b")]));
+}
+
+#[test]
+fn test_soft_cut() {
+    let term = parse_term_string("( a *-> b ; c )").unwrap();
+    assert_eq!(
+        term,
+        cmp(";", vec![cmp("*->", vec![atom("a"), atom("b")]), atom("c")])
+    );
+}
+
+#[test]
+fn test_disjunction() {
+    let term = parse_term_string("a ; b").unwrap();
+    assert_eq!(term, cmp(";", vec![atom("a"), atom("b")]));
+}
+
+#[test]
+fn test_if_then_else_without_whitespace() {
+    // Exercises the lexer and parser together: "a->b;c"
+    let term = parse_term_string("(a->b;c)").unwrap();
+    assert_eq!(
+        term,
+        cmp(";", vec![cmp("->", vec![atom("a"), atom("b")]), atom("c")])
+    );
+}
+
+#[test]
+fn test_control_operators_are_right_associative() {
+    // All of , ; -> are xfy, so they group to the right.
+    assert_eq!(
+        parse_term_string("a ; b ; c").unwrap(),
+        cmp(";", vec![atom("a"), cmp(";", vec![atom("b"), atom("c")])])
+    );
+    assert_eq!(
+        parse_term_string("a -> b -> c").unwrap(),
+        cmp("->", vec![atom("a"), cmp("->", vec![atom("b"), atom("c")])])
+    );
+    assert_eq!(
+        parse_term_string("a , b , c").unwrap(),
+        cmp(",", vec![atom("a"), cmp(",", vec![atom("b"), atom("c")])])
+    );
+}
+
+#[test]
+fn test_control_operator_precedence() {
+    // Binding strength: ',' (1000) > '->' (1050) > ';' (1100)
+    // i.e. ',' binds tightest.
+
+    // a , b ; c   ==  ( a , b ) ; c
+    assert_eq!(
+        parse_term_string("a , b ; c").unwrap(),
+        cmp(";", vec![cmp(",", vec![atom("a"), atom("b")]), atom("c")])
+    );
+
+    // a ; b , c   ==  a ; ( b , c )
+    assert_eq!(
+        parse_term_string("a ; b , c").unwrap(),
+        cmp(";", vec![atom("a"), cmp(",", vec![atom("b"), atom("c")])])
+    );
+
+    // a , b -> c ; d   ==  ( ( a , b ) -> c ) ; d
+    assert_eq!(
+        parse_term_string("a , b -> c ; d").unwrap(),
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![cmp(",", vec![atom("a"), atom("b")]), atom("c")]),
+                atom("d"),
+            ]
+        )
+    );
+
+    // a -> b , c ; d   ==  ( a -> ( b , c ) ) ; d
+    assert_eq!(
+        parse_term_string("a -> b , c ; d").unwrap(),
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![atom("a"), cmp(",", vec![atom("b"), atom("c")])]),
+                atom("d"),
+            ]
+        )
+    );
+}
+
+#[test]
+fn test_else_if_chain() {
+    // ( a -> b ; c -> d ; e )  ==  ;( ->(a,b), ;( ->(c,d), e ) )
+    let term = parse_term_string("( a -> b ; c -> d ; e )").unwrap();
+    assert_eq!(
+        term,
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![atom("a"), atom("b")]),
+                cmp(
+                    ";",
+                    vec![cmp("->", vec![atom("c"), atom("d")]), atom("e")]
+                ),
+            ]
+        )
+    );
+}
+
+#[test]
+fn test_nested_if_then_else() {
+    // Parentheses let an if-then-else appear inside a branch.
+    let term = parse_term_string("( a -> ( b -> c ; d ) ; e )").unwrap();
+    let inner = cmp(";", vec![cmp("->", vec![atom("b"), atom("c")]), atom("d")]);
+    assert_eq!(
+        term,
+        cmp(";", vec![cmp("->", vec![atom("a"), inner]), atom("e")])
+    );
+}
+
+#[test]
+fn test_if_then_else_with_real_conditions() {
+    // ( X > 0 -> Y = pos ; Y = neg )
+    let term = parse_term_string("( X > 0 -> Y = pos ; Y = neg )").unwrap();
+    assert_eq!(
+        term,
+        cmp(
+            ";",
+            vec![
+                cmp(
+                    "->",
+                    vec![
+                        cmp(">", vec![var("X"), num(0)]),
+                        cmp("=", vec![var("Y"), atom("pos")]),
+                    ]
+                ),
+                cmp("=", vec![var("Y"), atom("neg")]),
+            ]
+        )
+    );
+}
+
+#[test]
+fn test_negation_inside_condition() {
+    // ( \+ a -> b ; c )  ==  ;( ->( \+(a), b ), c )
+    let term = parse_term_string("( \\+ a -> b ; c )").unwrap();
+    assert_eq!(
+        term,
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![cmp("\\+", vec![atom("a")]), atom("b")]),
+                atom("c"),
+            ]
+        )
+    );
+}
+
+#[test]
+fn test_cut_inside_control_constructs() {
+    // ( a , ! ; b )  ==  ;( ,(a, !), b )
+    let term = parse_term_string("( a , ! ; b )").unwrap();
+    assert_eq!(
+        term,
+        cmp(";", vec![cmp(",", vec![atom("a"), atom("!")]), atom("b")])
+    );
+}
+
+// ---- comma as argument separator vs. conjunction -----------------------------
+
+#[test]
+fn test_comma_in_arguments_is_not_conjunction() {
+    // foo(a, b) has TWO arguments, not one conjunction.
+    let term = parse_term_string("foo(a, b)").unwrap();
+    assert_eq!(term, cmp("foo", vec![atom("a"), atom("b")]));
+
+    // The same holds for list elements.
+    let term = parse_term_string("[a, b]").unwrap();
+    assert_eq!(
+        term,
+        cmp(".", vec![atom("a"), cmp(".", vec![atom("b"), atom("[]")])])
+    );
+}
+
+#[test]
+fn test_parenthesised_conjunction_as_single_argument() {
+    // foo((a, b)) has ONE argument, which is a conjunction.
+    let term = parse_term_string("foo((a, b))").unwrap();
+    assert_eq!(
+        term,
+        cmp("foo", vec![cmp(",", vec![atom("a"), atom("b")])])
+    );
+
+    // foo((a ; b), c) has two arguments, the first a disjunction.
+    let term = parse_term_string("foo((a ; b), c)").unwrap();
+    assert_eq!(
+        term,
+        cmp("foo", vec![cmp(";", vec![atom("a"), atom("b")]), atom("c")])
+    );
+}
+
+#[test]
+fn test_unparenthesised_control_operator_in_argument_is_rejected() {
+    // Arguments are parsed at priority 999, below '->' (1050), as in ISO
+    // Prolog. If you later decide to be lenient like SWI-Prolog, change this.
+    assert!(parse_term_string("foo(a -> b)").is_err());
+    assert!(parse_term_string("foo(a ; b)").is_err());
+}
+
+// ---- clause bodies and queries -------------------------------------------------
+
+#[test]
+fn test_if_then_else_as_whole_rule_body() {
+    let clause = parse_clause_string("p(X, Y) :- ( X > 0 -> Y = a ; Y = b ).").unwrap();
+    assert!(clause.is_rule());
+    // The whole if-then-else is ONE goal.
+    assert_eq!(clause.body.len(), 1);
+    assert_eq!(clause.body[0].functor_arity(), Some((";", 2)));
+}
+
+#[test]
+fn test_if_then_else_among_other_goals() {
+    // a :- b, ( c -> d ; e ), f.   ->  three goals, ';' in the middle
+    let clause = parse_clause_string("a :- b, ( c -> d ; e ), f.").unwrap();
+    assert_eq!(clause.body.len(), 3);
+    assert_eq!(clause.body[0], atom("b"));
+    assert_eq!(clause.body[1].functor_arity(), Some((";", 2)));
+    assert_eq!(clause.body[2], atom("f"));
+}
+
+#[test]
+fn test_unparenthesised_if_then_else_body() {
+    // Parentheses are optional when the construct is the whole body.
+    let clause = parse_clause_string("a :- b -> c ; d.").unwrap();
+    assert_eq!(clause.body.len(), 1);
+    assert_eq!(
+        clause.body[0],
+        cmp(";", vec![cmp("->", vec![atom("b"), atom("c")]), atom("d")])
+    );
+}
+
+#[test]
+fn test_disjunction_in_rule_body() {
+    // a :- b ; c.  ->  one goal
+    let clause = parse_clause_string("a :- b ; c.").unwrap();
+    assert_eq!(clause.body, vec![cmp(";", vec![atom("b"), atom("c")])]);
+}
+
+#[test]
+fn test_conjunction_inside_branch_is_not_flattened() {
+    // Only the TOP-LEVEL conjunction becomes separate body goals.
+    // A conjunction inside a branch stays a ','/2 term.
+    let clause = parse_clause_string("a :- ( b -> c, d ; e ).").unwrap();
+    assert_eq!(clause.body.len(), 1);
+    assert_eq!(
+        clause.body[0],
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![atom("b"), cmp(",", vec![atom("c"), atom("d")])]),
+                atom("e"),
+            ]
+        )
+    );
+}
+
+#[test]
+fn test_parenthesised_top_level_conjunction_is_flattened() {
+    // a :- (b, c), d.  has the same meaning as  a :- b, c, d.
+    let clause = parse_clause_string("a :- (b, c), d.").unwrap();
+    assert_eq!(clause.body, vec![atom("b"), atom("c"), atom("d")]);
+}
+
+#[test]
+fn test_query_with_if_then_else() {
+    let mut tokenizer = Tokenizer::new("( a -> b ; c ), d?");
+    let tokens = tokenizer.tokenize().unwrap();
+    let query = Parser::parse_query_from_tokens(tokens).unwrap();
+    assert_eq!(query.len(), 2);
+    assert_eq!(query[0].functor_arity(), Some((";", 2)));
+    assert_eq!(query[1], atom("d"));
+}
+
+#[test]
+fn test_program_with_if_then_else_clauses() {
+    // A realistic program: both clauses must parse and stay separate.
+    let src = "
+        max(X, Y, Z) :- ( X >= Y -> Z = X ; Z = Y ).
+        fact(N, F) :- ( N =:= 0 -> F = 1 ; M is N-1, fact(M, G), F is N*G ).
+    ";
+    let mut tokenizer = Tokenizer::new(src);
+    let tokens = tokenizer.tokenize().unwrap();
+    let mut parser = Parser::new(tokens);
+    let program = parser.parse_program().unwrap();
+    assert_eq!(program.len(), 2);
+
+    // fact/2: the else branch contains a 3-goal conjunction.
+    let fact = &program[1];
+    assert_eq!(fact.body.len(), 1);
+    let else_branch = cmp(
+        ",",
+        vec![
+            cmp("is", vec![var("M"), cmp("-", vec![var("N"), num(1)])]),
+            cmp(
+                ",",
+                vec![
+                    cmp("fact", vec![var("M"), var("G")]),
+                    cmp("is", vec![var("F"), cmp("*", vec![var("N"), var("G")])]),
+                ],
+            ),
+        ],
+    );
+    let then_part = cmp(
+        "->",
+        vec![
+            cmp("=:=", vec![var("N"), num(0)]),
+            cmp("=", vec![var("F"), num(1)]),
+        ],
+    );
+    assert_eq!(fact.body[0], cmp(";", vec![then_part, else_branch]));
+}
+
+// ---- error cases ---------------------------------------------------------------
+
+#[test]
+fn test_incomplete_control_constructs_are_errors() {
+    assert!(parse_term_string("( a -> )").is_err());     // missing then
+    assert!(parse_term_string("( -> b )").is_err());     // missing condition
+    assert!(parse_term_string("( a ; )").is_err());      // missing right side
+    assert!(parse_term_string("( ; b )").is_err());      // missing left side
+    assert!(parse_term_string("a -> b ;").is_err());     // dangling ';'
+    assert!(parse_term_string("( a *-> )").is_err());    // missing soft-cut then
+    assert!(parse_term_string("( a , )").is_err());      // missing conjunct
+}
+
+#[test]
+fn test_unclosed_if_then_else_is_error() {
+    assert!(parse_term_string("( a -> b ; c").is_err());
+}
+
+// ---- equivalence operators ----------------------------------------------------
+
+#[test]
+fn test_equivalence_operators() {
+    let tests = vec![("X == Y", "=="), ("X \\== Y", "\\==")];
+    for (input, expected_op) in tests {
+        let term = parse_term_string(input).unwrap();
+        assert_eq!(term, cmp(expected_op, vec![var("X"), var("Y")]), "input: {}", input);
+    }
+}
+
+#[test]
+fn test_equivalence_precedence() {
+    // Arithmetic binds tighter: X == Y + 1  ==  ==(X, +(Y, 1))
+    assert_eq!(
+        parse_term_string("X == Y + 1").unwrap(),
+        cmp("==", vec![var("X"), cmp("+", vec![var("Y"), num(1)])])
+    );
+
+    // Negation binds looser: \+ X == Y  ==  \+(==(X, Y))
+    assert_eq!(
+        parse_term_string("\\+ X == Y").unwrap(),
+        cmp("\\+", vec![cmp("==", vec![var("X"), var("Y")])])
+    );
+
+    // Conjunction binds looser: X == Y, Z  ==  ,(==(X,Y), Z)
+    assert_eq!(
+        parse_term_string("X == Y, Z").unwrap(),
+        cmp(",", vec![cmp("==", vec![var("X"), var("Y")]), var("Z")])
+    );
+}
+
+#[test]
+fn test_equivalence_distinct_from_unification() {
+    // '==' and '=' must not be confused, in either direction.
+    assert_eq!(
+        parse_term_string("a = b").unwrap(),
+        cmp("=", vec![atom("a"), atom("b")])
+    );
+    assert_eq!(
+        parse_term_string("a \\= b").unwrap(),
+        cmp("\\=", vec![atom("a"), atom("b")])
+    );
+    assert_eq!(
+        parse_term_string("a == b").unwrap(),
+        cmp("==", vec![atom("a"), atom("b")])
+    );
+    assert_eq!(
+        parse_term_string("a \\== b").unwrap(),
+        cmp("\\==", vec![atom("a"), atom("b")])
+    );
+}
+
+#[test]
+fn test_equivalence_in_condition() {
+    let term = parse_term_string("( X == Y -> a ; b )").unwrap();
+    assert_eq!(
+        term,
+        cmp(
+            ";",
+            vec![
+                cmp("->", vec![cmp("==", vec![var("X"), var("Y")]), atom("a")]),
+                atom("b"),
+            ]
+        )
+    );
+}
+
+// ---- lexer/parser interaction: '-' after an operand ---------------------------------
+
+#[test]
+fn test_subtraction_without_spaces() {
+    // Regression: "N-1" used to lex as N, Number(-1) and fail to parse.
+    assert_eq!(
+        parse_term_string("X is N-1").unwrap(),
+        cmp("is", vec![var("X"), cmp("-", vec![var("N"), num(1)])])
+    );
+    assert_eq!(
+        parse_term_string("X is N -1").unwrap(),
+        cmp("is", vec![var("X"), cmp("-", vec![var("N"), num(1)])])
+    );
+}
+
+#[test]
+fn test_negative_literals_still_work() {
+    // No operand before the '-', so these remain negative number literals.
+    assert_eq!(
+        parse_term_string("X is -1").unwrap(),
+        cmp("is", vec![var("X"), num(-1)])
+    );
+    assert_eq!(
+        parse_term_string("foo(1, -1)").unwrap(),
+        cmp("foo", vec![num(1), num(-1)])
+    );
+    // Binary minus followed by a negative literal.
+    assert_eq!(
+        parse_term_string("X is 3 - -1").unwrap(),
+        cmp("is", vec![var("X"), cmp("-", vec![num(3), num(-1)])])
+    );
+}
+
+// ---- anonymous variables across control constructs ------------------------------
+
+#[test]
+fn test_anonymous_variables_in_if_then_else() {
+    // Each '_' is a distinct variable, even across branches.
+    let term = parse_term_string("( _ -> _ ; _ )").unwrap();
+    assert_eq!(
+        term,
+        cmp(
+            ";",
+            vec![cmp("->", vec![var("_G1"), var("_G2")]), var("_G3")]
+        )
+    );
+}

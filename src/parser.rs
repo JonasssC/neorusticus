@@ -132,10 +132,71 @@ impl Parser {
     
     /// Parse a complete term
     /// 
-    /// Entry point for parsing any Prolog term. Delegates to parse_expression
-    /// which handles the full operator precedence hierarchy.
+    /// Entry point for parsing any Prolog term. Stats at the control
+    /// layer (`;`, `->`, `,`) and descends through the operator hierarchy.
     pub fn parse_term(&mut self) -> ParseResult<Term> {
-        self.parse_expression()
+        self.parse_disjunction()
+    }
+
+    /// Disjunction `;`
+    ///
+    /// Also serves as the else-separator in `( Cond -> Then ; Else )`,
+    /// which parses as `;( ->(Cond, Then), Else )`.
+    pub fn parse_disjunction(&mut self) -> ParseResult<Term> {
+        let left = self.parse_if_then()?;
+
+        if self.check(&Token::Semicolon) {
+            self.advance(); // consume ';'
+            let right = self.parse_disjunction()?;
+            Ok(Term::Compound(";".to_string(), vec![left, right]))
+        } else {
+            Ok(left)
+        }
+    }
+
+    /// If-then `->` and soft-cut `*->`
+    pub fn parse_if_then(&mut self) -> ParseResult<Term> {
+        let left = self.parse_conjunction()?;
+
+        let op = match self.current_token() {
+            Token::Arrow => "->",
+            Token::SoftArrow => "*->",
+            _ => return Ok(left),
+        };
+        self.advance(); // consume '->' or '*->'
+        let right = self.parse_if_then()?;
+        Ok(Term::Compound(op.to_string(), vec![left, right]))
+    }
+
+    /// Conjunction `,`
+    ///
+    /// Operands are parsed with the `parse_expression`, the same
+    /// level used for arguments and list elements, which is why
+    /// `foo(a, b)` still has two arguments rather than one conjunction.
+    pub fn parse_conjunction(&mut self) -> ParseResult<Term> {
+        let left = self.parse_expression()?;
+
+        if self.check(&Token::Comma) {
+            self.advance(); // consume ','
+            let right = self.parse_conjunction()?;
+            Ok(Term::Compound(",".to_string(), vec![left, right]))
+        } else {
+            Ok(left)
+        }
+    }
+
+    /// Flatten a top-level `,`/2 chain into a goal list.
+    /// Only the top-level conjunction is flattened; nested control
+    /// construct such as `;` and `->` stay as single goals.
+    fn flatten_conjunction(term: Term, out: &mut Vec<Term>) {
+        match term {
+            Term::Compound(f, args) if f == "," && args.len() == 2 => {
+                for args in args {
+                    Self::flatten_conjunction(args, out);
+                }
+            }
+            other => out.push(other),
+        }
     }
     
     /// Parse expressions with full operator precedence
@@ -349,7 +410,7 @@ impl Parser {
                 // Parenthesized expression - parse the inner expression
                 // This allows overriding precedence: (1 + 2) * 3
                 self.advance(); // consume '('
-                let expr = self.parse_expression()?; // Parse what's inside
+                let expr = self.parse_term()?; // Parse what's inside
                 self.expect(Token::RightParen)?; // Must close the parenthesis
                 Ok(expr)
             }
@@ -414,12 +475,14 @@ impl Parser {
     /// operator and returns its string representation if so.
     /// Returns None if the current token is not a unification operator.
     /// 
-    /// Unification operators: =, \=, is
+    /// Unification and term-equivalence operators: =, \=, is, ==, \==
     pub fn get_unification_op(&self) -> Option<String> {
         match self.current_token() {
             Token::Unify => Some("=".to_string()),
             Token::NotUnify => Some("\\=".to_string()),
             Token::Is => Some("is".to_string()),
+            Token::Equivalent => Some("==".to_string()),
+            Token::NotEquivalent => Some("\\==".to_string()),
             _ => None,
         }
     }
@@ -537,17 +600,11 @@ impl Parser {
     /// 
     /// Each goal can be any expression (typically compound terms).
     pub fn parse_goal_list(&mut self) -> ParseResult<Vec<Term>> {
+        // Parse a full body (so ';' and '->' work), then flatten the
+        // top-level conjunction into the Vec<Term>.
+        let body = self.parse_term()?;
         let mut goals = Vec::new();
-        
-        // Parse first goal (required - empty goal list is not allowed)
-        goals.push(self.parse_expression()?);
-        
-        // Parse additional comma-separated goals
-        while self.check(&Token::Comma) {
-            self.advance(); // consume ','
-            goals.push(self.parse_expression()?);
-        }
-        
+        Self::flatten_conjunction(body, &mut goals);
         Ok(goals)
     }
     

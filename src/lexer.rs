@@ -49,6 +49,12 @@ pub enum Token {
     Question,
     /// Cut '!'
     Cut,
+    /// Semicolon ';' (disjunction / else separator)
+    Semicolon,
+    /// If-then arrow '->'
+    Arrow,
+    /// Soft-cut arrow '*->'
+    SoftArrow,
     
     // Arithmetic operators
     /// Addition '+'
@@ -75,6 +81,10 @@ pub enum Token {
     Unify,
     /// Non-unification '\\='
     NotUnify,
+    /// Equivalent '=='
+    Equivalent,
+    /// Non-equivalent '\\=='
+    NotEquivalent,
     /// Negation as failure '\\+'
     NotProvable,
     /// Arithmetic evaluation 'is'
@@ -107,6 +117,9 @@ impl Token {
             Token::Pipe => "'|'",
             Token::Question => "'?'",
             Token::Cut => "'!'",
+            Token::Semicolon => "';'",
+            Token::Arrow => "'->'",
+            Token::SoftArrow => "'*->'",
             Token::Plus => "'+'",
             Token::Minus => "'-'",
             Token::Multiply => "'*'",
@@ -119,6 +132,8 @@ impl Token {
             Token::ArithNeq => "'=\\='",
             Token::Unify => "'='",
             Token::NotUnify => "'\\='",
+            Token::Equivalent => "'=='",
+            Token::NotEquivalent => "'\\=='",
             Token::NotProvable => "'\\+'",
             Token::Is => "'is'",
             Token::Mod => "'mod'",
@@ -267,6 +282,11 @@ impl Tokenizer {
                     tokens.push(Token::Cut);
                     self.advance();
                 }
+                ';' => {
+                    // Disjunction; also separates then/else in ( C -> T ; E )
+                    tokens.push(Token::Semicolon);
+                    self.advance();
+                }
                 
                 // === Arithmetic operators ===
                 '+' => {
@@ -274,9 +294,15 @@ impl Tokenizer {
                     self.advance();
                 }
                 '-' => {
-                    // Minus is special: could be subtraction operator or negative number
-                    // Check if the next character is a digit to determine which
-                    if self.peek_ahead_for_digit() {
+                    // '-' can start '->' (if-then), a negative number,
+                    // or be the subtraction operator.
+                    if self.peek_char(1) == '>' {
+                        tokens.push(Token::Arrow);
+                        self.advance(); // '-'
+                        self.advance(); // '>'
+                    } else if self.peek_ahead_for_digit() && !Self::ends_operand(tokens.last()) {
+                        // Only a negative literal when no operand precedes it:
+                        // "X is -1" is a literal, but "N-1" is N minus 1.
                         // It's a negative number like -42
                         tokens.push(self.read_negative_number()?);
                     } else {
@@ -286,8 +312,16 @@ impl Tokenizer {
                     }
                 }
                 '*' => {
-                    tokens.push(Token::Multiply);
-                    self.advance();
+                    if self.peek_char(1) == '-'  && self.peek_char(2) == '>' {
+                        // '*->' soft-cut
+                        tokens.push(Token::SoftArrow);
+                        self.advance(); // '*'
+                        self.advance(); // '-'
+                        self.advance(); // '>'
+                    } else {
+                        tokens.push(Token::Multiply);
+                        self.advance();
+                    }
                 }
                 '/' => {
                     // Division in Prolog is '//' (integer division)
@@ -328,7 +362,8 @@ impl Tokenizer {
                 '=' => {
                     // '=' can start multiple operators:
                     // '=' (unification), '=:=' (arithmetic equal), 
-                    // '=<' (less than or equal), '=\=' (arithmetic not equal)
+                    // '=<' (less than or equal), '=\=' (arithmetic not equal),
+                    // '==' (equivalent)
                     let pos = self.current_position();
                     self.advance();
                     
@@ -364,6 +399,9 @@ impl Tokenizer {
                                 expected: Some(vec!["=\\=".to_string()]),
                             });
                         }
+                    } else if self.current_char() == '=' {
+                        tokens.push(Token::Equivalent);
+                        self.advance();
                     } else {
                         // Just '=' by itself is unification
                         tokens.push(Token::Unify);
@@ -377,8 +415,13 @@ impl Tokenizer {
                     self.advance();
                     match self.current_char() {
                         '=' => {
-                            tokens.push(Token::NotUnify);
                             self.advance();
+                            if self.current_char() == '=' {
+                                self.advance();
+                                tokens.push(Token::NotEquivalent);
+                            } else {
+                                tokens.push(Token::NotUnify);
+                            }
                         }
                         '+' => {
                             tokens.push(Token::NotProvable);
@@ -525,6 +568,22 @@ impl Tokenizer {
         } else {
             '\0'
         }
+    }
+
+    /// Look `offset` characters ahead of the current position without
+    /// consuming anything. Rturns '\0' past the end of input.
+    fn peek_char(&self, offset: usize) -> char {
+        self.input.get(self.position + offset).copied().unwrap_or('\0')
+    }
+
+    /// True if `tok` can end an operand, meaning a following '-' is a binary
+    /// operator rather than the sign of a negative literal.
+    fn ends_operand(tok: Option<&Token>) -> bool {
+        matches!(
+            tok,
+            Some(Token::Atom(_) | Token::Variable(_) | Token::Number(_)
+                | Token::RightParen | Token::RightBracket)
+        )
     }
     
     /// Check if the next character after current position is a digit
